@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-  Builds the Phase 0 tools and optionally runs the baseline tests or publishes self-contained executables.
+  Builds the POC tools and optionally runs the tests or publishes self-contained executables.
 
 .EXAMPLE
   .\build.ps1 -Test
-  .\build.ps1 -Publish      # self-contained single-file ProbeApp/NetServer in .\artifacts (needed from Phase 1 on)
+  .\build.ps1 -Publish      # self-contained single-file ProbeApp/NetServer in .\artifacts
 #>
 [CmdletBinding()]
 param(
@@ -34,6 +34,12 @@ if ($Publish) {
 }
 
 if ($Test) {
-    Invoke-Dotnet test tests/Baseline.Tests/Baseline.Tests.csproj -c $Configuration `
-        --logger "trx;LogFileName=baseline.trx" --results-directory artifacts/test-results
+    # Every project runs even if an earlier one fails, so one run reports everything.
+    $failed = @()
+    foreach ($p in @('Baseline.Tests', 'AppContainer.Tests')) {
+        & dotnet test "tests/$p/$p.csproj" -c $Configuration `
+            --logger "trx;LogFileName=$p.trx" --results-directory artifacts/test-results
+        if ($LASTEXITCODE -ne 0) { $failed += $p }
+    }
+    if ($failed.Count -gt 0) { throw "Test projects failed: $($failed -join ', ')" }
 }

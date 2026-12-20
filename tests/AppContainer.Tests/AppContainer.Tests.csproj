@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>MagenGuard.AppContainer.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MagenGuard.Enforcement\MagenGuard.Enforcement.csproj" />
+    <!-- Build-order only: ProbeApp is launched as a separate process inside the container. -->
+    <ProjectReference Include="..\ProbeApp\ProbeApp.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- Shared helpers (Repo, TestWorkspace, Tool, conditional facts) live in Baseline.Tests. -->
+  <ItemGroup>
+    <Compile Include="..\Baseline.Tests\Support.cs" Link="Support.cs" />
+  </ItemGroup>
+</Project>

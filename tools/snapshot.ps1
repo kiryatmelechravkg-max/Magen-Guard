@@ -18,6 +18,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# With 'powershell -File' a comma list arrives as ONE string, so several paths can also be given joined by '|'
+# ('|' cannot appear in a Windows path).
+$AclPaths = @($AclPaths | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
+
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 # ---- ACL snapshot (icacls /save, recursive) -------------------------------------------------
