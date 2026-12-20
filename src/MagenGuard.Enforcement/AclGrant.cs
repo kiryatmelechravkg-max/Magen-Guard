@@ -12,11 +12,16 @@ public static class Rights
     public const FileSystemRights Read =
         FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize;
 
-    // Create files, write and append data and attributes. FileAccess.Write on an existing file needs
-    // exactly this set (GENERIC_WRITE), so a narrower grant would fail for the wrong reason.
-    public const FileSystemRights Write =
+    // The GENERIC_WRITE equivalent WITHOUT ReadAttributes. Kept only to document that it is not enough:
+    // it can create new files, but opening an existing file for writing fails with access denied
+    // (A1 run 2, both through FileStream and through plain native CreateFileW).
+    public const FileSystemRights WriteMinimal =
         FileSystemRights.CreateFiles | FileSystemRights.AppendData | FileSystemRights.WriteAttributes |
         FileSystemRights.WriteExtendedAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+
+    // What "may write" has to mean for real programs: WriteMinimal plus ReadAttributes (A1 run 2: with it, overwrite and
+    // append succeed on existing files, and read and list stay blocked).
+    public const FileSystemRights Write = WriteMinimal | FileSystemRights.ReadAttributes;
 
     // Delete files (DELETE on the file) and delete children of a directory (FILE_DELETE_CHILD).
     // Renaming additionally needs Write (FILE_ADD_FILE in the destination directory).

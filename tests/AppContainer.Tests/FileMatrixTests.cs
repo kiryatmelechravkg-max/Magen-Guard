@@ -23,16 +23,16 @@ public class FileMatrixTests
     // Expectations come from the Windows access model: each right alone must permit only its own operations.
     // Rename needs both DELETE on the source and FILE_ADD_FILE in the destination directory.
     //
-    // HYPOTHESIS (from run 1: W alone blocked FileStream overwrite/append with error 5 while create worked):
-    // FileStream reads the file size or attributes (needs FILE_READ_ATTRIBUTES) for overwrite/append, but the OS
-    // itself does not. Expected: W blocks overwrite/append but allows overwrite-raw/append-raw; W+RA allows all of them.
-    // If the -raw cells for W are blocked, or W+RA still blocks, the hypothesis is wrong and the cells will say so.
+    // Established by A1 runs 1 and 2: writing to an EXISTING file needs ReadAttributes in addition to the write rights,
+    // even with plain native calls (the -raw operations). Creating a new file does not. So "W-noRA" (the old write set)
+    // can only create, and "W" (the real write bundle) includes ReadAttributes. The cause inside Windows is not
+    // established here; the observed behavior is what the product relies on.
     private static readonly GrantProfile[] Profiles =
     [
         new("none", 0, []),
         new("R", Rights.Read, ["read", "list"]),
-        new("W", Rights.Write, ["create", "overwrite-raw", "append-raw"]),
-        new("W+RA", Rights.Write | FileSystemRights.ReadAttributes, ["create", "overwrite", "append", "overwrite-raw", "append-raw"]),
+        new("W-noRA", Rights.WriteMinimal, ["create"]),
+        new("W", Rights.Write, ["create", "overwrite", "append", "overwrite-raw", "append-raw"]),
         new("D", Rights.Delete, ["delete"]),
         new("R+W", Rights.Read | Rights.Write, ["read", "list", "create", "overwrite", "append", "overwrite-raw", "append-raw"]),
         new("R+D", Rights.Read | Rights.Delete, ["read", "list", "delete"]),
