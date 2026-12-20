@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Test machines may have only newer runtimes installed (for example .NET 10 without 8). -->
+    <RollForward>LatestMajor</RollForward>
+  </PropertyGroup>
+</Project>

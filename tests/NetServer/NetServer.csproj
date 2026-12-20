@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>NetServer</AssemblyName>
+    <RootNamespace>MagenGuard.NetServer</RootNamespace>
+  </PropertyGroup>
+</Project>
