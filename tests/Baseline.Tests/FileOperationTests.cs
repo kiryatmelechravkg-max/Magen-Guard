@@ -155,4 +155,24 @@ public class FileOperationTests
         Assert.Equal("GuardRefusal", r.ErrorName);
         Assert.False(File.Exists(file));
     }
+    [WindowsFact]
+    public void Raw_native_write_operations_behave_like_the_normal_ones_and_report_real_errors()
+    {
+        using var ws = new TestWorkspace();
+        var file = ws.At("raw.txt");
+        File.WriteAllText(file, "original");
+
+        var append = ProbeRunner.Run(ws.Root, "file", "append-raw", "--path", file, "--content", "+");
+        Assert.True(append.Success);
+        Assert.Equal("original+", File.ReadAllText(file));
+
+        var overwrite = ProbeRunner.Run(ws.Root, "file", "overwrite-raw", "--path", file, "--content", "changed");
+        Assert.True(overwrite.Success);
+        Assert.Equal("changed", File.ReadAllText(file)); // shorter than before: the tail must be truncated
+
+        var missing = ProbeRunner.Run(ws.Root, "file", "append-raw", "--path", ws.At("missing.txt"));
+        Assert.False(missing.Success);
+        Assert.Equal(2, missing.Win32Error); // ERROR_FILE_NOT_FOUND
+        Assert.False(File.Exists(ws.At("missing.txt")));
+    }
 }

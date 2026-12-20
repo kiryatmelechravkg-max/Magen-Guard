@@ -13,20 +13,28 @@ namespace MagenGuard.AppContainer.Tests;
 // artifacts/findings/a1-matrix.md, and the test fails once with the list of every mismatch.
 public class FileMatrixTests
 {
-    private static readonly string[] AllOps = ["read", "list", "create", "overwrite", "append", "delete", "rename"];
+    // "overwrite"/"append" go through .NET FileStream; the "-raw" variants use only native CreateFileW/WriteFile.
+    private static readonly string[] AllOps =
+        ["read", "list", "create", "overwrite", "append", "overwrite-raw", "append-raw", "delete", "rename"];
     private static readonly string[] Variants = ["pre-top", "pre-sub", "post-top"];
 
     private sealed record GrantProfile(string Name, FileSystemRights Rights, string[] Allowed);
 
     // Expectations come from the Windows access model: each right alone must permit only its own operations.
     // Rename needs both DELETE on the source and FILE_ADD_FILE in the destination directory.
+    //
+    // HYPOTHESIS (from run 1: W alone blocked FileStream overwrite/append with error 5 while create worked):
+    // FileStream reads the file size or attributes (needs FILE_READ_ATTRIBUTES) for overwrite/append, but the OS
+    // itself does not. Expected: W blocks overwrite/append but allows overwrite-raw/append-raw; W+RA allows all of them.
+    // If the -raw cells for W are blocked, or W+RA still blocks, the hypothesis is wrong and the cells will say so.
     private static readonly GrantProfile[] Profiles =
     [
         new("none", 0, []),
         new("R", Rights.Read, ["read", "list"]),
-        new("W", Rights.Write, ["create", "overwrite", "append"]),
+        new("W", Rights.Write, ["create", "overwrite-raw", "append-raw"]),
+        new("W+RA", Rights.Write | FileSystemRights.ReadAttributes, ["create", "overwrite", "append", "overwrite-raw", "append-raw"]),
         new("D", Rights.Delete, ["delete"]),
-        new("R+W", Rights.Read | Rights.Write, ["read", "list", "create", "overwrite", "append"]),
+        new("R+W", Rights.Read | Rights.Write, ["read", "list", "create", "overwrite", "append", "overwrite-raw", "append-raw"]),
         new("R+D", Rights.Read | Rights.Delete, ["read", "list", "delete"]),
         new("R+W+D", Rights.Read | Rights.Write | Rights.Delete, AllOps),
     ];
@@ -86,6 +94,8 @@ public class FileMatrixTests
             "create" => ["file", "create", "--path", created, "--content", "c"],
             "overwrite" => ["file", "overwrite", "--path", file, "--content", "changed"],
             "append" => ["file", "append", "--path", file, "--content", "+"],
+            "overwrite-raw" => ["file", "overwrite-raw", "--path", file, "--content", "changed"],
+            "append-raw" => ["file", "append-raw", "--path", file, "--content", "+"],
             "delete" => ["file", "delete", "--path", file],
             "rename" => ["file", "rename", "--path", file, "--to", moved],
             _ => throw new ArgumentOutOfRangeException(nameof(op)),
@@ -144,8 +154,8 @@ public class FileMatrixTests
         // Second view: the state on disk, read by the harness (an elevated or owning user, outside the container).
         var consistent = op switch
         {
-            "overwrite" => outcome.Success == (File.Exists(file) && File.ReadAllText(file) == "changed"),
-            "append" => outcome.Success == (File.Exists(file) && File.ReadAllText(file) == "original+"),
+            "overwrite" or "overwrite-raw" => outcome.Success == (File.Exists(file) && File.ReadAllText(file) == "changed"),
+            "append" or "append-raw" => outcome.Success == (File.Exists(file) && File.ReadAllText(file) == "original+"),
             "delete" => outcome.Success == !File.Exists(file),
             "rename" => outcome.Success == (!File.Exists(file) && File.Exists(moved)),
             "create" => outcome.Success == File.Exists(created),

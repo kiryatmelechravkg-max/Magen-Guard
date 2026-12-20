@@ -8,12 +8,14 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace MagenGuard.ProbeApp;
 
 // ProbeApp performs exactly one operation and reports what the OS really said, as one JSON line.
 //
-//   ProbeApp file <read|create|overwrite|append|delete|rename|list> --path P [--to Q] [--content TEXT]
+//   ProbeApp file <read|create|overwrite|append|overwrite-raw|append-raw|delete|rename|list> --path P [--to Q] [--content TEXT]
+//   (the -raw variants use only native CreateFileW/WriteFile, with no FileStream bookkeeping)
 //   ProbeApp net connect --host H --port N [--timeout-ms MS]
 //   ProbeApp net listen  --port N [--timeout-ms MS] [--ready-file F]
 //   ProbeApp whoami
@@ -123,6 +125,22 @@ internal static class Program
                 using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.None);
                 fs.Write(content);
                 return new() { ["bytes"] = content.Length };
+            }
+            case "overwrite-raw":
+            case "append-raw":
+            {
+                // Native calls only (CreateFileW, WriteFile, SetEndOfFile). Nothing queries attributes or size, so this
+                // shows what the OS itself requires, separately from what FileStream does around the open.
+                var append = op == "append-raw";
+                const uint GenericWrite = 0x40000000, FileAppendData = 0x00000004, OpenExisting = 3, AttributeNormal = 0x80;
+                using var handle = NativeMethods.CreateFileW(
+                    path, append ? FileAppendData : GenericWrite, 0, IntPtr.Zero, OpenExisting, AttributeNormal, IntPtr.Zero);
+                if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (!NativeMethods.WriteFile(handle, content, (uint)content.Length, out var written, IntPtr.Zero))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (!append && !NativeMethods.SetEndOfFile(handle))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                return new() { ["bytes"] = (int)written };
             }
             case "delete":
                 DeleteStrict(path);
@@ -391,6 +409,18 @@ internal static class NativeMethods
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool DeleteFileW(string lpFileName);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern SafeFileHandle CreateFileW(
+        string fileName, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool WriteFile(SafeFileHandle file, byte[] buffer, uint count, out uint written, IntPtr overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetEndOfFile(SafeFileHandle file);
 }
 
 [System.Runtime.Versioning.SupportedOSPlatform("windows")]
