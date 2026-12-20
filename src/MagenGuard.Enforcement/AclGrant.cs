@@ -17,6 +17,11 @@ public static class Rights
     public const FileSystemRights Write =
         FileSystemRights.CreateFiles | FileSystemRights.AppendData | FileSystemRights.WriteAttributes |
         FileSystemRights.WriteExtendedAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+
+    // Delete files (DELETE on the file) and delete children of a directory (FILE_DELETE_CHILD).
+    // Renaming additionally needs Write (FILE_ADD_FILE in the destination directory).
+    public const FileSystemRights Delete =
+        FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.Synchronize;
 }
 
 // One explicit allow-ACE for one SID on one directory, inherited by its contents.
