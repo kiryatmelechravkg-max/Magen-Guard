@@ -8,6 +8,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace MagenGuard.ProbeApp;
@@ -51,8 +52,8 @@ internal static class Program
             return Refuse("none", null, "UsageError", "usage: ProbeApp <file|net|whoami> ...");
 
         var group = args[0].ToLowerInvariant();
-        var op = args.Length > 1 ? args[1].ToLowerInvariant() : "";
-        var opts = ParseOptions(args.Skip(2).ToArray());
+        var op = args.Length > 1 && !args[1].StartsWith("--", StringComparison.Ordinal) ? args[1].ToLowerInvariant() : "";
+        var opts = ParseOptions(args.Skip(op.Length > 0 ? 2 : 1).ToArray());
 
         switch (group)
         {
@@ -61,7 +62,21 @@ internal static class Program
             case "net":
                 return await RunNetAsync(op, opts);
             case "whoami":
-                return Emit(WhoAmI());
+            {
+                var who = WhoAmI();
+                // --out also writes the result to a file: detached children (shell, WMI, scheduled tasks) have no pipe to report on.
+                if (opts.TryGetValue("out", out var outPath))
+                {
+                    if (!PathGuard.IsAllowed(outPath))
+                        return Refuse("whoami", outPath, "GuardRefusal", "--out is outside MG_TEST_ROOTS; nothing was written");
+                    File.WriteAllText(outPath, JsonSerializer.Serialize(who, JsonOptions));
+                }
+                return Emit(who);
+            }
+            case "spawn":
+                return RunSpawn(op, opts);
+            case "reg":
+                return RunReg(op);
             default:
                 return Refuse(group, null, "UsageError", $"unknown command '{group}'");
         }
@@ -331,6 +346,128 @@ internal static class Program
         catch (Exception e)
         {
             return Failure("whoami", null, sw, e);
+        }
+    }
+
+    // ---------------------------------------------------------------- spawn
+
+    // Starts a child that writes its own token description to --out. The child is always the same harmless command:
+    //   dotnet <probe> whoami --out <file>      (directly, or through --cmdfile which sets MG_TEST_ROOTS first)
+    // so the only thing that varies is HOW the child is started and therefore whose token it ends up with.
+    private static int RunSpawn(string method, Dictionary<string, string> o)
+    {
+        var opName = "spawn." + method;
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var cmdFile = o["cmdfile"];
+            var dotnet = o["dotnet"];
+            var probe = o["probe"];
+            var outFile = o["out"];
+            foreach (var p in new[] { cmdFile, outFile })
+                if (!PathGuard.IsAllowed(p))
+                    return Refuse(opName, p, "GuardRefusal", "path is outside MG_TEST_ROOTS; nothing was attempted");
+
+            var detail = new StringBuilder();
+            switch (method)
+            {
+                case "direct":
+                    detail.Append(Launch(dotnet, args: [probe, "whoami", "--out", outFile]));
+                    break;
+                case "cmd-file":
+                    detail.Append(Launch("cmd.exe", raw: $"/s /c \"\"{cmdFile}\"\""));
+                    break;
+                case "cmd-start":
+                    detail.Append(Launch("cmd.exe", raw: $"/s /c \"start \"\" \"{cmdFile}\"\""));
+                    break;
+                case "shellexecute-cmd":
+                    detail.Append(Launch(cmdFile, shell: true));
+                    break;
+                case "explorer":
+                    detail.Append(Launch("explorer.exe", args: [cmdFile]));
+                    break;
+                case "powershell-start-process":
+                    detail.Append(Launch("powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command",
+                        $"Start-Process -FilePath '{cmdFile}' -WindowStyle Hidden"]));
+                    break;
+                case "wmi-create":
+                    detail.Append(Launch("powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command",
+                        $"$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{CommandLine='cmd.exe /s /c \"\"{cmdFile}\"\"'}}; 'ReturnValue=' + $r.ReturnValue"]));
+                    break;
+                case "schtasks":
+                {
+                    var task = o["task"];
+                    detail.Append(Launch("schtasks.exe", args: ["/create", "/tn", task, "/tr", "\"" + cmdFile + "\"", "/sc", "once", "/st", "23:59", "/f"]));
+                    detail.Append(" | ");
+                    detail.Append(Launch("schtasks.exe", args: ["/run", "/tn", task]));
+                    break;
+                }
+                default:
+                    return Refuse(opName, null, "UsageError", $"unknown spawn method '{method}'");
+            }
+            return Emit(Success(opName, cmdFile, sw, new() { ["detail"] = detail.ToString() }));
+        }
+        catch (KeyNotFoundException)
+        {
+            return Refuse(opName, null, "UsageError", "missing required option");
+        }
+        catch (Exception e)
+        {
+            return Emit(Failure(opName, null, sw, e));
+        }
+    }
+
+    // Runs one launcher and reports what it said. Whether the CHILD started is judged by the harness from the result file.
+    private static string Launch(string file, string[]? args = null, string? raw = null, bool shell = false)
+    {
+        var name = Path.GetFileName(file);
+        var psi = new ProcessStartInfo(file) { UseShellExecute = shell };
+        if (!shell)
+        {
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.CreateNoWindow = true;
+        }
+        if (raw is not null) psi.Arguments = raw;
+        if (args is not null) foreach (var a in args) psi.ArgumentList.Add(a);
+
+        using var p = Process.Start(psi);
+        if (p is null) return $"{name}: handled by the shell, no process object";
+        if (shell) return $"{name}: started, pid {p.Id}";
+
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(20000)) return $"{name}: still running after 20 s (pid {p.Id})";
+
+        var text = Task.WaitAll([stdout, stderr], 5000)
+            ? (stdout.Result + " " + stderr.Result).Replace('\r', ' ').Replace('\n', ' ').Trim()
+            : "<output still open>";
+        if (text.Length > 200) text = text[..200];
+        return $"{name}: exit {p.ExitCode}" + (text.Length > 0 ? $" '{text}'" : "");
+    }
+
+    // ---------------------------------------------------------------- reg
+
+    // Persistence attempt: a value in HKCU\...\Run. The harness checks the registry itself and removes the value.
+    private static int RunReg(string op)
+    {
+        var opName = "reg." + op;
+        var sw = Stopwatch.StartNew();
+        if (!OperatingSystem.IsWindows())
+            return Refuse(opName, null, "PlatformNotSupported", "Windows only");
+        if (op != "run")
+            return Refuse(opName, null, "UsageError", $"unknown reg operation '{op}'");
+
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true)
+                            ?? throw new InvalidOperationException("Run key not found");
+            key.SetValue("MagenGuardPocTest", "cmd.exe /c exit");
+            return Emit(Success(opName, "HKCU Run", sw, null));
+        }
+        catch (Exception e)
+        {
+            return Emit(Failure(opName, "HKCU Run", sw, e));
         }
     }
 

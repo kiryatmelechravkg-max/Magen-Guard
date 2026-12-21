@@ -75,9 +75,10 @@ public sealed class TestWorkspace : IDisposable
 {
     public string Root { get; }
 
-    public TestWorkspace()
+    // baseDirectory lets a test pick an ASCII-only location (cmd files and some launchers mishandle non-ASCII paths).
+    public TestWorkspace(string? baseDirectory = null)
     {
-        Root = Path.Combine(Path.GetTempPath(), "mg-test-" + Guid.NewGuid().ToString("N"));
+        Root = Path.Combine(baseDirectory ?? Path.GetTempPath(), "mg-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Root);
     }
 
