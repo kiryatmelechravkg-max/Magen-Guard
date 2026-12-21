@@ -46,6 +46,10 @@ public sealed class AclGrant : IDisposable
 
     public static AclGrant Apply(string directory, SecurityIdentifier sid, FileSystemRights rights)
     {
+        // Fail closed BEFORE any ACL is touched: propagation must not reach files that have a name outside this folder.
+        var exposures = HardlinkGuard.FindExposures(directory);
+        if (exposures.Count > 0) throw new AclExposureException(exposures);
+
         var dir = new DirectoryInfo(directory);
         var rule = new FileSystemAccessRule(
             sid, rights,

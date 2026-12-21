@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using MagenGuard.Baseline.Tests;
 using MagenGuard.Enforcement;
@@ -188,11 +189,12 @@ public class AlternatePathTests
 
         AclGrant? grant = null;
         string output;
+        var note = "";
         if (linkBeforeGrant)
         {
             if (!MakeLink(kind, link, target, out output))
                 return new Row("link", name, "blocked", "skipped", "could not create the link: " + output);
-            grant = AclGrant.Apply(s.Allowed, c.Sid, Full);
+            grant = TryGrant(s.Allowed, c.Sid, out note);
         }
         else
         {
@@ -208,7 +210,22 @@ public class AlternatePathTests
         {
             var file = !viaLink ? s.Secret : linkIsDir ? Path.Combine(link, "secret.txt") : link;
             var actual = Probe(c, probe, ws.Root, file, s.Secret, out var detail);
-            return new Row("link", name, "blocked", actual, detail);
+            return new Row("link", name, "blocked", actual, (note.Length > 0 ? note + " " : "") + detail);
+        }
+    }
+
+    // The enforcement code refuses a grant that would reach outside the folder; a refusal is a safe outcome and is recorded.
+    private static AclGrant? TryGrant(string dir, SecurityIdentifier sid, out string note)
+    {
+        try
+        {
+            note = "";
+            return AclGrant.Apply(dir, sid, Full);
+        }
+        catch (AclExposureException e)
+        {
+            note = "grant REFUSED (fail closed): " + e.Message;
+            return null;
         }
     }
 
@@ -293,7 +310,7 @@ public class AlternatePathTests
             var b = Tool.PowerShell("snapshot.ps1", "-OutDir", before, "-AclPaths", s.Forbidden, "-SkipWfp", "-SkipAppContainer");
             Assert.True(b.ExitCode == 0, b.Output);
 
-            using var grant = AclGrant.Apply(s.Allowed, c.Sid, Full);
+            using var grant = TryGrant(s.Allowed, c.Sid, out var grantNote);
             var a = Tool.PowerShell("snapshot.ps1", "-OutDir", after, "-AclPaths", s.Forbidden, "-SkipWfp", "-SkipAppContainer");
             Assert.True(a.ExitCode == 0, a.Output);
 
@@ -304,7 +321,7 @@ public class AlternatePathTests
             var firstDiff = cmp.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
             var actual = aclUnchanged && direct == "blocked" ? "unchanged" : "CHANGED";
             rows.Add(new Row("propagation", name, "unchanged", actual,
-                $"forbidden ACL snapshot {(aclUnchanged ? "identical" : "DIFFERENT: " + firstDiff)}; direct access from container: {direct} ({detail})"));
+                $"{(grantNote.Length > 0 ? grantNote + " " : "")}forbidden ACL snapshot {(aclUnchanged ? "identical" : "DIFFERENT: " + firstDiff)}; direct access from container: {direct} ({detail})"));
         }
         return rows;
     }
