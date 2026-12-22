@@ -368,6 +368,7 @@ internal static class Program
                 if (!PathGuard.IsAllowed(p))
                     return Refuse(opName, p, "GuardRefusal", "path is outside MG_TEST_ROOTS; nothing was attempted");
 
+            Trace(o, "begin " + method);
             var detail = new StringBuilder();
             switch (method)
             {
@@ -405,6 +406,7 @@ internal static class Program
                 default:
                     return Refuse(opName, null, "UsageError", $"unknown spawn method '{method}'");
             }
+            Trace(o, "launched: " + detail);
             return Emit(Success(opName, cmdFile, sw, new() { ["detail"] = detail.ToString() }));
         }
         catch (KeyNotFoundException)
@@ -413,8 +415,16 @@ internal static class Program
         }
         catch (Exception e)
         {
+            Trace(o, "error: " + e.GetType().Name + " " + e.Message);
             return Emit(Failure(opName, null, sw, e));
         }
+    }
+
+    // Stage log for a spawn attempt, so a missing result can be told apart from "the probe never ran" or "the launcher did nothing".
+    private static void Trace(Dictionary<string, string> o, string text)
+    {
+        if (!o.TryGetValue("trace", out var path) || !PathGuard.IsAllowed(path)) return;
+        try { File.AppendAllText(path, $"{DateTime.UtcNow:HH:mm:ss.fff} {text}\n"); } catch { /* diagnostics only */ }
     }
 
     // Runs one launcher and reports what it said. Whether the CHILD started is judged by the harness from the result file.

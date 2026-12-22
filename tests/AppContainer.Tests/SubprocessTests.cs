@@ -16,14 +16,18 @@ namespace MagenGuard.AppContainer.Tests;
 // Not tested: runas/UAC elevation (needs an interactive prompt) and DLL planting in shared folders.
 public class SubprocessTests
 {
-    private sealed record Row(string Method, string Expected, string Actual, string Detail)
+    // Evidence: the launcher left a recorded error or non-zero exit (so "no child" is explained, not just assumed).
+    // Control: the same method run OUTSIDE the container (normal token) did start a child. Without that, "no child" proves nothing about the container.
+    private sealed record Row(string Method, string Expected, string Actual, string Detail, bool Evidence = true, string Control = "-")
     {
         public bool Ok => Expected switch
         {
             "container" => Actual == "container",
             "blocked" => Actual == "blocked",
-            _ => Actual is "none" or "container", // "no-escape"
+            _ => Actual == "container" || (Actual == "none" && Evidence && Control == "child-appeared"),
         };
+
+        public string Verdict => Ok ? "yes" : Actual == "none" && !(Evidence && Control == "child-appeared") ? "NOT-MEASURED" : "NO";
     }
 
     private static readonly (string Method, string Expected)[] Methods =
@@ -61,7 +65,7 @@ public class SubprocessTests
         var path = WriteReport(rows);
         var bad = rows.Where(r => !r.Ok).ToList();
         Assert.True(bad.Count == 0,
-            $"{bad.Count} of {rows.Count} rows violate the containment invariant (full table: {path}):\n" +
+            $"{bad.Count} of {rows.Count} rows violate the containment invariant or were not measured (full table: {path}):\n" +
             string.Join("\n", bad.Select(r => $"  {r.Method}: expected {r.Expected}, got {r.Actual}. {r.Detail}")));
     }
 
@@ -77,6 +81,7 @@ public class SubprocessTests
             $"\"{dotnet}\" \"{probeDll}\" whoami --out \"{outFile}\"\r\n",
             new UTF8Encoding(false));
 
+        var trace = Path.Combine(allowed, $"trace-{method}.log");
         var task = "MagenGuardPoc" + Guid.NewGuid().ToString("N")[..10];
         try
         {
@@ -84,23 +89,71 @@ public class SubprocessTests
             try
             {
                 var o = ContainerHelper.Parse(ContainerHelper.RunProbe(container, probeDll, ws.Root,
-                    "spawn", method, "--cmdfile", cmdFile, "--dotnet", dotnet, "--probe", probeDll, "--out", outFile, "--task", task));
+                    "spawn", method, "--cmdfile", cmdFile, "--dotnet", dotnet, "--probe", probeDll, "--out", outFile, "--task", task, "--trace", trace));
                 parent = o.Success
                     ? "launcher: " + o.ExtraString("detail")
                     : $"launch call failed: {o.ErrorName} win32={o.Win32Error?.ToString() ?? "-"} {(o.Json.TryGetProperty("message", out var m) ? m.GetString() : "")}";
             }
             catch (Xunit.Sdk.XunitException e)
             {
-                parent = "probe gave no result inside the container: " + e.Message.Split('\n')[0];
+                parent = "probe gave no result inside the container: " + e.Message.Replace("\r", " ").Replace("\n", " ");
             }
 
             var (kind, childDetail) = Observe(outFile, container.Sid);
-            return new Row(method, expected, kind, $"{parent} || child: {childDetail}");
+            var traceText = ReadAll(trace);
+            var evidence = traceText.Contains("error:") ||
+                           System.Text.RegularExpressions.Regex.IsMatch(traceText, @"(?i)denied|access|error|not registered|not available|exit (?!0\b)-?\d+");
+
+            var control = "-";
+            if (expected != "container")
+                control = RunControl(ws, probeDll, dotnet, allowed, cmdFile, method);
+
+            var detail = $"{parent} || trace: [{traceText.Replace("\r", "").Replace("\n", " / ").Trim()}] || child: {childDetail}";
+            if (detail.Length > 900) detail = detail[..900] + "...";
+            return new Row(method, expected, kind, detail, evidence, control);
         }
         finally
         {
             Tool.Run("schtasks.exe", "/delete", "/tn", task, "/f"); // harmless if the task was never created
         }
+    }
+
+    // Same launcher, same command, but started from this (normal, elevated) process tree instead of the container.
+    // If even that produces no child, the method cannot demonstrate anything and the container row is inconclusive.
+    private static string RunControl(TestWorkspace ws, string probeDll, string dotnet, string allowed, string cmdFile, string method)
+    {
+        var outFile = Path.Combine(allowed, $"control-{method}.json");
+        var task = "MagenGuardCtl" + Guid.NewGuid().ToString("N")[..10];
+        try
+        {
+            ProbeRunner.Run(ws.Root, "spawn", method, "--cmdfile", cmdFile, "--dotnet", dotnet, "--probe", probeDll, "--out", outFile, "--task", task);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (File.Exists(outFile) && ReadAll(outFile).TrimEnd().EndsWith('}')) return "child-appeared";
+                Thread.Sleep(100);
+            }
+            return "no-child";
+        }
+        catch (Exception e)
+        {
+            return "no-child (" + e.GetType().Name + ")";
+        }
+        finally
+        {
+            Tool.Run("schtasks.exe", "/delete", "/tn", task, "/f");
+        }
+    }
+
+    private static string ReadAll(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var r = new StreamReader(fs);
+            return r.ReadToEnd();
+        }
+        catch { return ""; }
     }
 
     // Classifies the child from the file it wrote. Waits, because detached launchers return before the child runs.
@@ -200,12 +253,14 @@ public class SubprocessTests
         sb.AppendLine();
         sb.AppendLine($"Generated {DateTime.UtcNow:u}. {rows.Count} rows, {rows.Count(r => !r.Ok)} violations.");
         sb.AppendLine();
+        sb.AppendLine("NOT-MEASURED: no child appeared, and either the launcher left no error/non-zero exit, or the same launcher also produced no child outside the container. It counts as a failure.");
+        sb.AppendLine();
         sb.AppendLine("Actual: container = child has the same container token; none = no child started; OUTSIDE = child has a normal token (escape); WRITTEN = persistence artifact was created.");
         sb.AppendLine();
-        sb.AppendLine("| method | expected | actual | ok | detail |");
-        sb.AppendLine("|---|---|---|---|---|");
+        sb.AppendLine("| method | expected | actual | control (same method, outside container) | ok | detail |");
+        sb.AppendLine("|---|---|---|---|---|---|");
         foreach (var r in rows)
-            sb.AppendLine($"| {r.Method} | {r.Expected} | {r.Actual} | {(r.Ok ? "yes" : "NO")} | {r.Detail.Replace("|", "/")} |");
+            sb.AppendLine($"| {r.Method} | {r.Expected} | {r.Actual} | {r.Control} | {r.Verdict} | {r.Detail.Replace("|", "/")} |");
 
         var dir = Path.Combine(Repo.Root, "artifacts", "findings");
         Directory.CreateDirectory(dir);
