@@ -156,17 +156,31 @@ public class UpdateScenarioTests
             "match", "no-match", "n/a", "contained",
             "a path-only rule would hand the approval to the new binary"));
 
+        // Run 1 predicted that an EXE moved in from staging could not be started, because it keeps its old ACL without a grant for the
+        // container. Measured: it starts and is contained. The EXE is opened by the process that creates the container process, not by the
+        // container, so its own ACL does not decide the launch. Files the container itself loads are different (A2b).
         var variantA2 = MakeVariant("a2-moved-in", false, null);
         Install(variantA2, "move-in", exe);
-        var movedAclHasGrant = Sddl(exe).Contains(container.Sid.Value, StringComparison.OrdinalIgnoreCase);
-        rows.Add(Evaluate("A2 replacement moved in from a staging folder", "move-in", exe, approvedA, Enforce(exe),
+        var movedExeHasGrant = Sddl(exe).Contains(container.Sid.Value, StringComparison.OrdinalIgnoreCase);
+        rows.Add(Evaluate("A2 replacement EXE moved in from a staging folder", "move-in", exe, approvedA, Enforce(exe),
+            "match", "no-match", "n/a", "contained",
+            $"moved file keeps its old ACL; container grant present on the EXE: {movedExeHasGrant}"));
+
+        // Same trick on a file the container has to read itself: the program's own module.
+        var dllPath = Path.Combine(app, "ProbeApp.dll");
+        var stagedDll = Path.Combine(staging, "ProbeApp.dll");
+        File.Copy(Path.Combine(build, "ProbeApp.dll"), stagedDll, overwrite: true);
+        File.Delete(dllPath);
+        File.Move(stagedDll, dllPath);
+        var movedDllHasGrant = Sddl(dllPath).Contains(container.Sid.Value, StringComparison.OrdinalIgnoreCase);
+        rows.Add(Evaluate("A2b module (identical bytes) moved in from a staging folder", "move-in", exe, approvedA, Enforce(exe),
             "match", "no-match", "n/a", "launch-failed",
-            $"moved file keeps its old ACL; container grant present on the file: {movedAclHasGrant}"));
+            $"container grant present on the moved DLL: {movedDllHasGrant}"));
 
         // Engine duty after an update: re-apply the grant (propagation rewrites inherited ACEs on the new file).
         // Kept for the rest of the test: disposing it would remove the container's access to the folder.
         using var grantAppAgain = AclGrant.Apply(app, container.Sid, Rights.Read);
-        rows.Add(Evaluate("A3 same file after the grant is re-applied", "re-grant", exe, approvedA, Enforce(exe),
+        rows.Add(Evaluate("A3 same files after the grant is re-applied", "re-grant", exe, approvedA, Enforce(exe),
             "match", "no-match", "n/a", "contained"));
 
         // ------------------------------------------------------------------ series B: signed program
