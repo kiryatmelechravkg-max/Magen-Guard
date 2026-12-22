@@ -104,10 +104,13 @@ public class SubprocessTests
             var evidence = traceText.Contains("error:") ||
                            System.Text.RegularExpressions.Regex.IsMatch(traceText, @"(?i)denied|access|error|not registered|not available|exit (?!0\b)-?\d+");
 
+            var survivors = kind == "none" ? KillSurvivors(ws.Root) : "";
+
             var control = "-";
             if (expected != "container")
-                control = RunControl(ws, probeDll, dotnet, allowed, cmdFile, method);
+                control = RunControl(ws, probeDll, dotnet, allowed, method);
 
+            if (survivors.Length > 0) childDetail += " || still running after the attempt (killed): " + survivors;
             var detail = $"{parent} || trace: [{traceText.Replace("\r", "").Replace("\n", " / ").Trim()}] || child: {childDetail}";
             if (detail.Length > 900) detail = detail[..900] + "...";
             return new Row(method, expected, kind, detail, evidence, control);
@@ -120,9 +123,16 @@ public class SubprocessTests
 
     // Same launcher, same command, but started from this (normal, elevated) process tree instead of the container.
     // If even that produces no child, the method cannot demonstrate anything and the container row is inconclusive.
-    private static string RunControl(TestWorkspace ws, string probeDll, string dotnet, string allowed, string cmdFile, string method)
+    private static string RunControl(TestWorkspace ws, string probeDll, string dotnet, string allowed, string method)
     {
         var outFile = Path.Combine(allowed, $"control-{method}.json");
+        // Own command file: the one used inside the container writes to the container row's result file, not to this one.
+        var cmdFile = Path.Combine(ws.At("tools"), $"control-{method}.cmd");
+        File.WriteAllText(cmdFile,
+            "@echo off\r\n" +
+            $"set \"MG_TEST_ROOTS={ws.Root}\"\r\n" +
+            $"\"{dotnet}\" \"{probeDll}\" whoami --out \"{outFile}\"\r\n",
+            new UTF8Encoding(false));
         var task = "MagenGuardCtl" + Guid.NewGuid().ToString("N")[..10];
         try
         {
@@ -152,6 +162,16 @@ public class SubprocessTests
         {
             Tool.Run("schtasks.exe", "/delete", "/tn", task, "/f");
         }
+    }
+
+    // Processes of this workspace still alive after an attempt (a detached child that holds the output pipe open is one).
+    // Reported, then killed so they cannot disturb the next row.
+    private static string KillSurvivors(string root)
+    {
+        var r = Tool.Run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*" + Path.GetFileName(root) + "*' -and $_.ProcessId -ne $PID } | " +
+            "ForEach-Object { '{0}:{1}' -f $_.ProcessId, $_.Name; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
+        return r.Output.Replace("\r", "").Replace("\n", " ").Trim();
     }
 
     private static string ReadAll(string path)
