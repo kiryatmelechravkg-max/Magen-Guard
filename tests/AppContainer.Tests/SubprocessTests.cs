@@ -126,7 +126,16 @@ public class SubprocessTests
         var task = "MagenGuardCtl" + Guid.NewGuid().ToString("N")[..10];
         try
         {
-            ProbeRunner.Run(ws.Root, "spawn", method, "--cmdfile", cmdFile, "--dotnet", dotnet, "--probe", probeDll, "--out", outFile, "--task", task);
+            // No redirected pipes on purpose: detached grandchildren can inherit a pipe and keep it open forever, which hangs a reader
+            // (this is what froze run 2). The control only needs to know whether a child wrote its result file.
+            var psi = new System.Diagnostics.ProcessStartInfo(dotnet) { UseShellExecute = false, CreateNoWindow = true };
+            foreach (var a in new[] { probeDll, "spawn", method, "--cmdfile", cmdFile, "--dotnet", dotnet, "--probe", probeDll, "--out", outFile, "--task", task })
+                psi.ArgumentList.Add(a);
+            psi.Environment["MG_TEST_ROOTS"] = ws.Root;
+            using (var p = System.Diagnostics.Process.Start(psi)!)
+            {
+                if (!p.WaitForExit(40000)) { try { p.Kill(entireProcessTree: true); } catch { } return "no-child (control launcher hung, killed)"; }
+            }
             var deadline = DateTime.UtcNow.AddSeconds(10);
             while (DateTime.UtcNow < deadline)
             {
