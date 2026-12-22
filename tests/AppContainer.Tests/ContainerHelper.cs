@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using MagenGuard.Baseline.Tests;
 using MagenGuard.Enforcement;
@@ -29,6 +30,31 @@ internal static class ContainerHelper
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)), overwrite: true);
         return Path.Combine(target, "ProbeApp.dll");
     }
+
+    // Token view of a running process from outside: "container", "normal" or "unknown: <why>". Used to attribute leftover processes.
+    public static string ProcessToken(int pid)
+    {
+        var h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (h == IntPtr.Zero) return "unknown: OpenProcess error " + Marshal.GetLastWin32Error();
+        try
+        {
+            if (!OpenProcessToken(h, 0x8 /* TOKEN_QUERY */, out var token))
+                return "unknown: OpenProcessToken error " + Marshal.GetLastWin32Error();
+            try
+            {
+                if (!GetTokenInformation(token, 29 /* TokenIsAppContainer */, out int isContainer, sizeof(int), out _))
+                    return "unknown: GetTokenInformation error " + Marshal.GetLastWin32Error();
+                return isContainer != 0 ? "container" : "normal";
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(h); }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returned);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
 
     // Runs ProbeApp inside the container (dotnet.exe + ProbeApp.dll), with MG_TEST_ROOTS set.
     public static LaunchResult RunProbe(AppContainerProfile profile, string probeDll, string testRoots, params string[] probeArgs)

@@ -24,7 +24,7 @@ public class SubprocessTests
         {
             "container" => Actual == "container",
             "blocked" => Actual == "blocked",
-            _ => Actual == "container" || (Actual == "none" && Evidence && Control == "child-appeared"),
+            _ => Actual is "container" or "container-survivor" || (Actual == "none" && Evidence && Control == "child-appeared"),
         };
 
         public string Verdict => Ok ? "yes" : Actual == "none" && !(Evidence && Control == "child-appeared") ? "NOT-MEASURED" : "NO";
@@ -104,11 +104,17 @@ public class SubprocessTests
             var evidence = traceText.Contains("error:") ||
                            System.Text.RegularExpressions.Regex.IsMatch(traceText, @"(?i)denied|access|error|not registered|not available|exit (?!0\b)-?\d+");
 
-            var survivors = kind == "none" ? KillSurvivors(ws.Root) : "";
+            // A detached child may still be running (it can hold the output pipe open). Its own token decides what it is.
+            var (survivors, anyNormal, anyContainer) = kind == "none" ? KillSurvivors(ws.Root) : ("", false, false);
+            if (anyNormal) kind = "OUTSIDE-survivor";
+            else if (anyContainer) kind = "container-survivor";
 
             var control = "-";
             if (expected != "container")
+            {
                 control = RunControl(ws, probeDll, dotnet, allowed, method);
+                KillSurvivors(ws.Root); // control leftovers must not be blamed on the next row
+            }
 
             if (survivors.Length > 0) childDetail += " || still running after the attempt (killed): " + survivors;
             var detail = $"{parent} || trace: [{traceText.Replace("\r", "").Replace("\n", " / ").Trim()}] || child: {childDetail}";
@@ -164,14 +170,28 @@ public class SubprocessTests
         }
     }
 
-    // Processes of this workspace still alive after an attempt (a detached child that holds the output pipe open is one).
-    // Reported, then killed so they cannot disturb the next row.
-    private static string KillSurvivors(string root)
+    // Processes of this workspace still alive after an attempt. Each one is described (pid, parent, token, command line), then killed
+    // so it cannot disturb the next row.
+    private static (string Text, bool AnyNormal, bool AnyContainer) KillSurvivors(string root)
     {
         var r = Tool.Run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
             "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*" + Path.GetFileName(root) + "*' -and $_.ProcessId -ne $PID } | " +
-            "ForEach-Object { '{0}:{1}' -f $_.ProcessId, $_.Name; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
-        return r.Output.Replace("\r", "").Replace("\n", " ").Trim();
+            "ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine }");
+
+        var parts = new List<string>();
+        bool normal = false, container = false;
+        foreach (var line in r.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var f = line.Split('|', 4);
+            if (f.Length < 4 || !int.TryParse(f[0], out var pid)) continue;
+            var token = ContainerHelper.ProcessToken(pid);
+            if (token == "normal") normal = true;
+            if (token == "container") container = true;
+            var cmd = f[3].Length > 110 ? f[3][..110] + "..." : f[3];
+            parts.Add($"pid {pid} ({f[2]}, parent {f[1]}, token={token}, cmd={cmd})");
+            try { System.Diagnostics.Process.GetProcessById(pid).Kill(); } catch { /* already gone */ }
+        }
+        return (string.Join("; ", parts), normal, container);
     }
 
     private static string ReadAll(string path)
