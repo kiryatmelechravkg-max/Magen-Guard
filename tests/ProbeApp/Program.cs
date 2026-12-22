@@ -73,6 +73,8 @@ internal static class Program
                 }
                 return Emit(who);
             }
+            case "sleep":
+                return RunSleep(opts);
             case "spawn":
                 return RunSpawn(op, opts);
             case "reg":
@@ -347,6 +349,23 @@ internal static class Program
         {
             return Failure("whoami", null, sw, e);
         }
+    }
+
+    // ---------------------------------------------------------------- sleep
+
+    // Stays alive so a test can try to update the program's own EXE while it runs. --ready FILE receives this process id once running.
+    private static int RunSleep(Dictionary<string, string> o)
+    {
+        var sw = Stopwatch.StartNew();
+        var seconds = o.TryGetValue("seconds", out var s) && int.TryParse(s, out var n) ? n : 10;
+        if (o.TryGetValue("ready", out var ready))
+        {
+            if (!PathGuard.IsAllowed(ready))
+                return Refuse("sleep", ready, "GuardRefusal", "--ready is outside MG_TEST_ROOTS; nothing was written");
+            File.WriteAllText(ready, Environment.ProcessId.ToString());
+        }
+        Thread.Sleep(TimeSpan.FromSeconds(seconds));
+        return Emit(Success("sleep", null, sw, null));
     }
 
     // ---------------------------------------------------------------- spawn
