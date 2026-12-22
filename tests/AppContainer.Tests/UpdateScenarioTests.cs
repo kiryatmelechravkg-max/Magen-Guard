@@ -164,12 +164,10 @@ public class UpdateScenarioTests
             $"moved file keeps its old ACL; container grant present on the file: {movedAclHasGrant}"));
 
         // Engine duty after an update: re-apply the grant (propagation rewrites inherited ACEs on the new file).
-        using (AclGrant.Apply(app, container.Sid, Rights.Read))
-        {
-            var afterRegrant = Enforce(exe);
-            rows.Add(Evaluate("A3 same file after the grant is re-applied", "re-grant", exe, approvedA, afterRegrant,
-                "match", "no-match", "n/a", "contained"));
-        }
+        // Kept for the rest of the test: disposing it would remove the container's access to the folder.
+        using var grantAppAgain = AclGrant.Apply(app, container.Sid, Rights.Read);
+        rows.Add(Evaluate("A3 same file after the grant is re-applied", "re-grant", exe, approvedA, Enforce(exe),
+            "match", "no-match", "n/a", "contained"));
 
         // ------------------------------------------------------------------ series B: signed program
         var signedV1 = MakeVariant("b0-v1-signed-A", true, pubA);
@@ -263,9 +261,12 @@ public class UpdateScenarioTests
             var runningHash = File.Exists(runningImage) ? ProgramIdentity.Compute(runningImage).Sha256[..12] : "-";
             var tokenAfterReplace = ContainerHelper.ProcessToken(pid);
 
-            var completed = sleeper.Wait(40000);
-            var finished = completed ? ContainerHelper.Parse(sleeper.Result) : null;
-            var finishedOk = finished?.Success == true;
+            var finishedOk = false;
+            try
+            {
+                if (sleeper.Wait(40000)) finishedOk = ContainerHelper.Parse(sleeper.Result).Success;
+            }
+            catch (Exception) { /* leaves finishedOk false: the running program did not end normally */ }
 
             var observationsOk =
                 tokenWhileRunning == "container" && tokenAfterReplace == "container"
