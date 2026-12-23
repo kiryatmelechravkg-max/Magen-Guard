@@ -25,10 +25,15 @@ function Test-MgAdmin {
 }
 
 function Open-MgEngine {
-  $h = [IntPtr]::Zero
-  $rc = [MgFwp]::FwpmEngineOpen0($null, [uint32]4294967295, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$h)
-  if ($rc -ne 0) { throw ('FwpmEngineOpen0 failed: 0x{0:X8}' -f $rc) }
-  return $h
+  # Try RPC_C_AUTHN_WINNT (10) first, then RPC_C_AUTHN_DEFAULT; report every code if all fail.
+  $codes = @()
+  foreach ($authn in @([uint32]10, [uint32]4294967295)) {
+    $h = [IntPtr]::Zero
+    $rc = [MgFwp]::FwpmEngineOpen0($null, $authn, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$h)
+    if ($rc -eq 0) { return $h }
+    $codes += ('authn={0}: 0x{1:X8}' -f $authn, $rc)
+  }
+  throw ('FwpmEngineOpen0 failed: ' + ($codes -join '; '))
 }
 
 # Returns 'present', 'absent' or 'error 0x...' for our provider / sublayer (read-only lookups).

@@ -21,15 +21,17 @@ Add-Row 'firewall profiles (recorded, not changed)' $true ($fw -join ' | ')
 $mgProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in 'ProbeApp','NetServer' })
 Add-Row 'no stray ProbeApp/NetServer' ($mgProcs.Count -eq 0) ("count=" + $mgProcs.Count)
 
-$engine = Open-MgEngine
+$engine = [IntPtr]::Zero
 try {
+  $engine = Open-MgEngine
   Add-Row 'engine opened read-only (no session flags)' $true 'FwpmEngineOpen0 ok'
   $ps = Get-MgObjectState $engine 'provider'; $ss = Get-MgObjectState $engine 'sublayer'
   Add-Row 'our provider absent' ($ps -eq 'absent') $ps
   Add-Row 'our sublayer absent' ($ss -eq 'absent') $ss
-} finally { [void][MgFwp]::FwpmEngineClose0($engine) }
+} catch { Add-Row 'engine open / object lookup' $false $_.Exception.Message
+} finally { if ($engine -ne [IntPtr]::Zero) { [void][MgFwp]::FwpmEngineClose0($engine) } }
 
-$dump = Get-MgFilterDump (Join-Path $wfpDir 'baseline-filters.xml')
+try { $dump = Get-MgFilterDump (Join-Path $wfpDir 'baseline-filters.xml') } catch { Add-Row 'baseline filter dump' $false $_.Exception.Message; $dump = @{Total=0;ParsedItems=0;ParsedWithId=0;Ours=@();Raw=''} }
 Add-Row 'baseline filter dump' ($dump.Total -gt 0) ("filters={0}, parsed items={1}, with id={2}" -f $dump.Total, $dump.ParsedItems, $dump.ParsedWithId)
 Add-Row 'dump parser self-check (ids parsed = filterKey count)' ($dump.ParsedWithId -eq $dump.Total) ("{0} vs {1}" -f $dump.ParsedWithId, $dump.Total)
 Add-Row 'no filters of ours in baseline' ($dump.Ours.Count -eq 0) ("count=" + $dump.Ours.Count)
