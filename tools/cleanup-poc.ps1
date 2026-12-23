@@ -6,6 +6,9 @@ Get-CimInstance Win32_Process -Filter "Name='dotnet.exe'" |
     Where-Object { $_.CommandLine -match 'ProbeApp|NetServer|testhost' } |
     ForEach-Object { Write-Host "killing $($_.ProcessId): $($_.CommandLine)"; Stop-Process -Id $_.ProcessId -Force }
 
+Write-Host '== file trace session'
+logman stop mgdiag -ets 2>$null | Out-Null
+
 Write-Host '== scheduled tasks'
 schtasks /query /fo csv /nh 2>$null | ForEach-Object {
     $name = ($_ -split '","')[0].Trim('"')

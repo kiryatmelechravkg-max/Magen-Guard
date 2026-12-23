@@ -51,6 +51,36 @@ internal static class ContainerHelper
         finally { CloseHandle(h); }
     }
 
+    // The AppContainer SID of a running process, or null when it is not an AppContainer process or cannot be opened.
+    // Lets a sampler find every process of one container, including children started by the program itself.
+    public static string? AppContainerSidOf(int pid)
+    {
+        var h = OpenProcess(0x1000, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            if (!OpenProcessToken(h, 0x8, out var token)) return null;
+            try
+            {
+                GetTokenInformationPtr(token, 31 /* TokenAppContainerSid */, IntPtr.Zero, 0, out var needed);
+                if (needed <= 0) return null;
+                var buffer = Marshal.AllocHGlobal(needed);
+                try
+                {
+                    if (!GetTokenInformationPtr(token, 31, buffer, needed, out _)) return null;
+                    var psid = Marshal.ReadIntPtr(buffer);
+                    return psid == IntPtr.Zero ? null : new System.Security.Principal.SecurityIdentifier(psid).Value;
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(h); }
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, EntryPoint = "GetTokenInformation")]
+    private static extern bool GetTokenInformationPtr(IntPtr token, int infoClass, IntPtr info, int length, out int returned);
+
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returned);
