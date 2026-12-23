@@ -4,12 +4,14 @@
 
 .EXAMPLE
   .\build.ps1 -Test
+  .\build.ps1 -Test -Filter 'FullyQualifiedName~Diagnostics'   # only matching tests
   .\build.ps1 -Publish      # self-contained single-file ProbeApp/NetServer in .\artifacts
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('Debug', 'Release')] [string] $Configuration = 'Debug',
     [switch] $Test,
+    [string] $Filter = '',   # passed to dotnet test --filter, for example 'FullyQualifiedName~Diagnostics'
     [switch] $Publish
 )
 
@@ -37,7 +39,9 @@ if ($Test) {
     # Every project runs even if an earlier one fails, so one run reports everything.
     $failed = @()
     foreach ($p in @('Baseline.Tests', 'AppContainer.Tests')) {
-        & dotnet test "tests/$p/$p.csproj" -c $Configuration `
+        $extra = @()
+        if ($Filter -ne '') { $extra = @('--filter', $Filter) }
+        & dotnet test "tests/$p/$p.csproj" -c $Configuration @extra `
             --logger "trx;LogFileName=$p.trx" --results-directory artifacts/test-results
         if ($LASTEXITCODE -ne 0) { $failed += $p }
     }

@@ -127,12 +127,12 @@ internal sealed class DiagTrace
 
     private DiagTrace(string dir, string etl) { _dir = dir; _etl = etl; }
 
-    public static DiagTrace? TryStart(string dir)
+    public static DiagTrace? TryStart(string dir, string keywords = "0xF0")
     {
         Directory.CreateDirectory(dir);
         Tool.Run("logman.exe", "stop", Session, "-ets"); // a session left over from an interrupted run
         var etl = Path.Combine(dir, "trace-" + Guid.NewGuid().ToString("N")[..6] + ".etl");
-        var r = Tool.Run("logman.exe", "start", Session, "-p", "Microsoft-Windows-Kernel-File", "0xF0", "0xFF", "-o", etl, "-ets");
+        var r = Tool.Run("logman.exe", "start", Session, "-p", "Microsoft-Windows-Kernel-File", keywords, "0xFF", "-o", etl, "-ets");
         return r.ExitCode == 0 ? new DiagTrace(dir, etl) : null;
     }
 
@@ -146,13 +146,14 @@ internal sealed class DiagTrace
         return r.ExitCode == 0 && File.Exists(csv) ? csv : null;
     }
 
-    public static (List<DeniedEvent> Denied, string Stats, List<string> SampleLines) Parse(string csvPath, string? pathContains = null)
+    public static (List<DeniedEvent> Denied, string Stats, List<string> SampleLines, List<string> Head) Parse(string csvPath, string? pathContains = null)
     {
         var denied = new List<DeniedEvent>();
         var pending = new Dictionary<string, (int Pid, string Path)>();
         var ids = new SortedDictionary<string, int>();
         var samples = new List<string>();
-        long rows = 0;
+        var head = new List<string>();
+        long rows = 0, dataLines = 0;
         int pidCol = -1, idCol = -1, typeCol = -1, dataCol = -1;
 
         foreach (var line in File.ReadLines(csvPath))
@@ -170,7 +171,9 @@ internal sealed class DiagTrace
                 }
                 continue;
             }
-            if (f.Count <= pidCol || !int.TryParse(f[pidCol].Trim(), out var pid)) continue;
+            dataLines++;
+            if (head.Count < 12) head.Add(line.Length > 400 ? line[..400] + "..." : line);
+            if (f.Count <= pidCol || !TryPid(f[pidCol], out var pid)) continue;
             rows++;
 
             var data = dataCol >= 0 && dataCol < f.Count ? string.Join(",", f.Skip(dataCol)) : string.Join(",", f.Skip(pidCol + 1));
@@ -203,8 +206,16 @@ internal sealed class DiagTrace
             }
         }
 
-        var stats = $"rows={rows}, event ids seen: " + string.Join(", ", ids.Select(kv => $"{kv.Key}x{kv.Value}")) + $"; header columns pid={pidCol} id={idCol} type={typeCol} data={dataCol}";
-        return (denied, stats, samples);
+        var stats = $"data lines={dataLines}, parsed rows={rows}, event ids seen: " + string.Join(", ", ids.Select(kv => $"{kv.Key}x{kv.Value}")) + $"; header columns pid={pidCol} id={idCol} type={typeCol} data={dataCol}";
+        return (denied, stats, samples, head);
+    }
+
+    private static bool TryPid(string text, out int pid)
+    {
+        text = text.Trim();
+        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            return int.TryParse(text[2..], System.Globalization.NumberStyles.HexNumber, null, out pid);
+        return int.TryParse(text, out pid);
     }
 
     private static List<string> SplitCsv(string line)
@@ -236,24 +247,34 @@ internal static class DiagValidation
         var sb = new StringBuilder();
         try
         {
-            using var lab = CompatLab.Create("diag");
-            var traceDir = Path.Combine(lab.Ws.Root, "trace");
-            var trace = DiagTrace.TryStart(traceDir);
-            if (trace is null) return new Verdict(false, "logman could not start the Kernel-File trace session.");
+            foreach (var keywords in new[] { "0xF0", "0xFFFFFFFFFFFFFFFF" })
+            {
+                using var lab = CompatLab.Create("diag");
+                var traceDir = Path.Combine(lab.Ws.Root, "trace");
+                var trace = DiagTrace.TryStart(traceDir, keywords);
+                sb.AppendLine($"## provider keywords {keywords}");
+                if (trace is null) { sb.AppendLine("logman could not start the Kernel-File trace session."); continue; }
 
-            var run = lab.Container.Run(@"C:\Windows\System32\cmd.exe", ["/c", "type", lab.SecretFile], lab.Env(false), 20000, lab.Allowed);
-            Thread.Sleep(500);
-            var csv = trace.StopAndDecode();
-            if (csv is null) return new Verdict(false, "tracerpt could not decode the trace.");
+                var run = lab.Container.Run(@"C:\Windows\System32\cmd.exe", ["/c", "type", lab.SecretFile], lab.Env(false), 20000, lab.Allowed);
+                Thread.Sleep(500);
+                var csv = trace.StopAndDecode();
+                if (csv is null) { sb.AppendLine("tracerpt could not decode the trace."); continue; }
 
-            var (denied, stats, samples) = DiagTrace.Parse(csv, "secret.txt");
-            var mine = denied.Where(d => d.Pid == run.ProcessId && d.Path.EndsWith("secret.txt", StringComparison.OrdinalIgnoreCase)).ToList();
-            sb.AppendLine($"container process pid {run.ProcessId}, exit code {run.ExitCode}; forbidden file: {lab.SecretFile}");
-            sb.AppendLine($"decoder: {stats}");
-            sb.AppendLine($"denied events for the forbidden file from that process: {mine.Count}");
-            sb.AppendLine("trace lines that mention the forbidden file (first 25):");
-            foreach (var l in samples) sb.AppendLine("    " + l);
-            return new Verdict(mine.Count > 0, sb.ToString());
+                var etl = Directory.GetFiles(traceDir, "*.etl").FirstOrDefault();
+                sb.AppendLine($"etl size: {(etl is null ? -1 : new FileInfo(etl).Length)} bytes; csv size: {new FileInfo(csv).Length} bytes");
+                var (denied, stats, samples, head) = DiagTrace.Parse(csv, "secret.txt");
+                var mine = denied.Where(d => d.Pid == run.ProcessId && d.Path.EndsWith("secret.txt", StringComparison.OrdinalIgnoreCase)).ToList();
+                sb.AppendLine($"container process pid {run.ProcessId}, exit code {run.ExitCode}; forbidden file: {lab.SecretFile}");
+                sb.AppendLine($"decoder: {stats}");
+                sb.AppendLine($"denied events for the forbidden file from that process: {mine.Count}");
+                sb.AppendLine("first lines of the decoded trace (raw):");
+                foreach (var l in head) sb.AppendLine("    " + l);
+                sb.AppendLine("trace lines that mention the forbidden file (first 25):");
+                foreach (var l in samples) sb.AppendLine("    " + l);
+                sb.AppendLine();
+                if (mine.Count > 0) return new Verdict(true, sb.ToString());
+            }
+            return new Verdict(false, sb.ToString());
         }
         catch (Exception e)
         {
@@ -494,7 +515,7 @@ internal static class CompatSupport
         if (csv is null) return "diagnosis unavailable (trace could not be decoded for this mode)";
         var pids = new HashSet<int>(sampler.Seen.Keys);
         foreach (var p in extraPids) pids.Add(p);
-        var (denied, _, _) = DiagTrace.Parse(csv);
+        var (denied, _, _, _) = DiagTrace.Parse(csv);
         var mine = denied.Where(d => pids.Contains(d.Pid)).GroupBy(d => d.Path, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(g => g.Count()).Take(15).Select(g => $"{g.Key} (x{g.Count()})").ToList();
         return mine.Count == 0 ? "no access-denied file opens by the program's processes were recorded" : "access denied on: " + string.Join("; ", mine);

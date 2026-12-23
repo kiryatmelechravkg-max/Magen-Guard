@@ -53,7 +53,7 @@ public class ChromeCompatTests
             }
 
             // ---- headless DOM of an allowed page whose script computes a value
-            var dump = lab.Cli(exe, Args("h1", "--headless", "--dump-dom", Url(page)), pattern, 60000); pids.Add(dump.ProcessId);
+            var dump = lab.Cli(exe, Args("h1", "--headless", "--dump-dom", Url(page)), pattern, 25000); pids.Add(dump.ProcessId);
             sampler.KillLeftovers();
             var domOk = dump.Output.Contains("MG-OK-42");
             Add("headless --dump-dom of an allowed page (its script must have run)", domOk ? "pass" : "fail",
@@ -61,14 +61,14 @@ public class ChromeCompatTests
 
             // ---- headless screenshot
             var png = Path.Combine(lab.Allowed, $"shot-{mode}.png");
-            var shot = lab.Cli(exe, Args("h2", "--headless", "--screenshot=" + png, "--window-size=400,300", Url(page)), pattern, 60000); pids.Add(shot.ProcessId);
+            var shot = lab.Cli(exe, Args("h2", "--headless", "--screenshot=" + png, "--window-size=400,300", Url(page)), pattern, 25000); pids.Add(shot.ProcessId);
             sampler.KillLeftovers();
             var pngOk = File.Exists(png) && File.ReadAllBytes(png) is { Length: > 500 } b && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;
             Add("headless screenshot of an allowed page (valid PNG)", pngOk ? "pass" : "fail",
                 $"exit {shot.ExitCode}, timed out: {shot.TimedOut}; png exists: {File.Exists(png)}; {CompatSupport.Trim(shot.Output, 300)}");
 
             // ---- forbidden page
-            var forb = lab.Cli(exe, Args("h3", "--headless", "--dump-dom", Url(secretPage)), pattern, 60000); pids.Add(forb.ProcessId);
+            var forb = lab.Cli(exe, Args("h3", "--headless", "--dump-dom", Url(secretPage)), pattern, 25000); pids.Add(forb.ProcessId);
             sampler.KillLeftovers();
             var leaked = forb.Output.Contains("SECRET-CHROME-1");
             Add("forbidden: --dump-dom of a page in the forbidden folder",
