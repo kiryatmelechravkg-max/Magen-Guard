@@ -21,15 +21,12 @@ Add-Row 'firewall profiles (recorded, not changed)' $true ($fw -join ' | ')
 $mgProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in 'ProbeApp','NetServer' })
 Add-Row 'no stray ProbeApp/NetServer' ($mgProcs.Count -eq 0) ("count=" + $mgProcs.Count)
 
-$engine = [IntPtr]::Zero
-try {
-  $engine = Open-MgEngine
-  Add-Row 'engine opened read-only (no session flags)' $true 'FwpmEngineOpen0 ok'
-  $ps = Get-MgObjectState $engine 'provider'; $ss = Get-MgObjectState $engine 'sublayer'
-  Add-Row 'our provider absent' ($ps -eq 'absent') $ps
-  Add-Row 'our sublayer absent' ($ss -eq 'absent') $ss
-} catch { Add-Row 'engine open / object lookup' $false $_.Exception.Message
-} finally { if ($engine -ne [IntPtr]::Zero) { [void][MgFwp]::FwpmEngineClose0($engine) } }
+# Engine access via the .NET host (the PowerShell 5.1 host gets 0x32 on this machine - see w0-engine-diag.md).
+$st = (& dotnet.exe run --project (Join-Path $PSScriptRoot 'MgWfp') -- state 2>&1 | Out-String)
+Add-Row 'engine opened (.NET host, read only)' ($st -match 'engine=open') (($st -split "`r?`n" | Where-Object { $_ -match 'engine=' }) -join ' ')
+Add-Row 'our provider absent' ($st -match 'provider=absent') (($st -split "`r?`n" | Where-Object { $_ -match '^provider=' }) -join ' ')
+Add-Row 'our sublayer absent' ($st -match 'sublayer=absent') (($st -split "`r?`n" | Where-Object { $_ -match '^sublayer=' }) -join ' ')
+Add-Row 'MgWfp cross-check of filter dump' ($st -match 'filters_ours=0') (($st -split "`r?`n" | Where-Object { $_ -match 'filters_total' }) -join ' ')
 
 try { $dump = Get-MgFilterDump (Join-Path $wfpDir 'baseline-filters.xml') } catch { Add-Row 'baseline filter dump' $false $_.Exception.Message; $dump = @{Total=0;ParsedItems=0;ParsedWithId=0;Ours=@();Raw=''} }
 Add-Row 'baseline filter dump' ($dump.Total -gt 0) ("filters={0}, parsed items={1}, with id={2}" -f $dump.Total, $dump.ParsedItems, $dump.ParsedWithId)
