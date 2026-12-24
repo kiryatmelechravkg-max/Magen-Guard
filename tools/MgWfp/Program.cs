@@ -620,7 +620,9 @@ static class Program
 
         var fl = new List<string>(); bool finalClean = WaitClean(fl, "FINAL independent view", 10, true);
         foreach (var l in fl) Console.WriteLine(l);
-        bool all = results.Count == 4 && results.All(r => r.Pass) && finalClean;
+        // Cases that must have run: B1, B2a, B2b, B3, B4. A stopped suite has fewer results and therefore fails.
+        const int ExpectedCases = 5;
+        bool all = results.Count == ExpectedCases && results.All(r => r.Pass) && finalClean;
         var md = new List<string> { "# 3.1b - canary filter proof (ONE filter, PERMIT only, can never match)", "", $"Verdict: **{(all ? "PASS" : "FAIL")}**", $"Baseline (stable over 5 s): {Describe(Baseline!)}", "", "| case | result |", "|---|---|" };
         foreach (var r in results) md.Add($"| {r.Id} {r.Title} | {(r.Pass ? "PASS" : "FAIL")} |");
         md.Add($"| FINAL state clean (hash = baseline) | {(finalClean ? "PASS" : "FAIL")} |"); md.Add("");
