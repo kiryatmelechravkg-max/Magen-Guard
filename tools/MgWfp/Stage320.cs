@@ -52,7 +52,7 @@ static partial class Program
 
     static JsonElement? LastJson(string text)
     {
-        foreach (var line in text.Split('\n').Reverse())
+        foreach (var line in Enumerable.Reverse(text.Split('\n')))
         {
             var t = line.Trim();
             if (!t.StartsWith("{")) continue;
