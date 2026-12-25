@@ -244,8 +244,11 @@ static partial class Program
             captureDoc.Add("engine options before: " + string.Join(" ", optBefore));
             bool opt0 = optBefore.Any(o => o.StartsWith("option0=type"));
             Add("engine option 'collect net events' readable (before)", opt0, optBefore.FirstOrDefault(o => o.StartsWith("option0")) ?? "missing");
-            if (System.Text.RegularExpressions.Regex.IsMatch(st0.text, @"\b(is running|in progress)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                throw new InvalidOperationException("a capture may already be running - not starting another. Status text: " + st0.text);
+            // Fail-safe: the only accepted "no capture" state is exit 0, no timeout, and the whole output equal to the observed message.
+            var st0Norm = string.Join(" ", st0.text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            bool noCapture = st0.exit == 0 && !st0.timedOut && string.Equals(st0Norm, "No capture is in progress.", StringComparison.OrdinalIgnoreCase);
+            if (!noCapture)
+                throw new InvalidOperationException($"capture state is not clearly 'no capture' (exit={st0.exit}, timedOut={st0.timedOut}) - stopping, not starting a capture. Status text: '{st0Norm}'");
 
             // 1. Binaries and workspace
             var probeDir = FindBinDir(root, "ProbeApp"); var netDir = FindBinDir(root, "NetServer");
