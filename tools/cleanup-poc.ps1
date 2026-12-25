@@ -6,6 +6,8 @@ Get-CimInstance Win32_Process -Filter "Name='dotnet.exe'" |
     Where-Object { $_.CommandLine -match 'ProbeApp|NetServer|testhost' } |
     ForEach-Object { Write-Host "killing $($_.ProcessId): $($_.CommandLine)"; Stop-Process -Id $_.ProcessId -Force }
 
+Get-Process ProbeApp, NetServer -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "killing $($_.Name) $($_.Id)"; Stop-Process -Id $_.Id -Force }
+
 Write-Host '== file trace session'
 logman stop mgdiag -ets 2>$null | Out-Null
 

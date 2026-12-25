@@ -31,6 +31,7 @@ static class Fwp
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmProviderGetByKey0(IntPtr h, ref Guid key, out IntPtr p);
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmSubLayerGetByKey0(IntPtr h, ref Guid key, out IntPtr p);
     [DllImport("fwpuclnt.dll")] public static extern void FwpmFreeMemory0(ref IntPtr p);
+    [DllImport("fwpuclnt.dll")] public static extern uint FwpmEngineGetOption0(IntPtr h, uint option, out IntPtr value);
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmFilterAdd0(IntPtr h, ref Filter0 f, IntPtr sd, out ulong id);
     [DllImport("fwpuclnt.dll")] public static extern uint FwpmFilterGetById0(IntPtr h, ulong id, out IntPtr f);
     [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode)] public static extern uint FwpmGetAppIdFromFileName0(string file, out IntPtr blob);
@@ -54,7 +55,7 @@ static class Fwp
 record FEntry(string Key, string Provider, string Layer, string Name);
 record State(string Provider, string Sublayer, int Total, int WithId, List<ulong> Ours, string KeyHash);
 
-static class Program
+static partial class Program
 {
     static readonly Guid ProviderKey = Guid.Parse("8ab45476-6864-4b0f-ab8a-6a6e4981a4d9");
     static readonly Guid SublayerKey = Guid.Parse("f85f17d7-7a5d-4afe-9e03-297ff96e36ec");
@@ -648,6 +649,7 @@ static class Program
             {
                 case "r-suite": return Suite();
                 case "b-suite": return SuiteB();
+                case "s320": return Stage320();
                 case "analyze":
                 {
                     int i = Array.IndexOf(args, "--old"); var lines = Analyze(i >= 0 && i + 1 < args.Length ? args[i + 1] : null);

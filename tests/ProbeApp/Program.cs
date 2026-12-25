@@ -18,7 +18,7 @@ namespace MagenGuard.ProbeApp;
 //   ProbeApp file <read|create|overwrite|append|overwrite-raw|append-raw|delete|rename|list> --path P [--to Q] [--content TEXT]
 //   (the -raw variants use only native CreateFileW/WriteFile, with no FileStream bookkeeping)
 //   ProbeApp net connect --host H --port N [--timeout-ms MS]
-//   ProbeApp net listen  --port N [--timeout-ms MS] [--ready-file F]
+//   ProbeApp net listen  --port N [--bind IP] [--timeout-ms MS] [--ready-file F]
 //   ProbeApp whoami
 //
 // Exit codes: 0 = operation succeeded, 1 = operation failed (the failure is the measurement),
@@ -280,12 +280,14 @@ internal static class Program
     {
         var port = int.Parse(o["port"]);
         var timeoutMs = o.TryGetValue("timeout-ms", out var t) ? int.Parse(t) : 10000;
+        // --bind selects the listening address (for example 127.0.0.1 or ::1); the default stays IPAddress.Any.
+        var bindIp = o.TryGetValue("bind", out var bs) ? IPAddress.Parse(bs) : IPAddress.Any;
         var sw = Stopwatch.StartNew();
         TcpListener? listener = null;
 
         try
         {
-            listener = new TcpListener(IPAddress.Any, port);
+            listener = new TcpListener(bindIp, port);
             listener.Start();
             var actualPort = ((IPEndPoint)listener.LocalEndpoint).Port;
             if (o.TryGetValue("ready-file", out var rf))
@@ -298,21 +300,21 @@ internal static class Program
                 ["port"] = actualPort,
                 ["remote"] = client.Client.RemoteEndPoint?.ToString(),
             };
-            return Success(opName, $"0.0.0.0:{actualPort}", sw, extra);
+            return Success(opName, $"{bindIp}:{actualPort}", sw, extra);
         }
         catch (OperationCanceledException)
         {
-            return new ProbeResult(opName, $"0.0.0.0:{port}", false, null, "Timeout",
+            return new ProbeResult(opName, $"{bindIp}:{port}", false, null, "Timeout",
                 $"no inbound connection within {timeoutMs} ms", sw.ElapsedMilliseconds, Environment.ProcessId, null);
         }
         catch (SocketException se)
         {
-            return new ProbeResult(opName, $"0.0.0.0:{port}", false, se.NativeErrorCode, se.SocketErrorCode.ToString(),
+            return new ProbeResult(opName, $"{bindIp}:{port}", false, se.NativeErrorCode, se.SocketErrorCode.ToString(),
                 se.Message, sw.ElapsedMilliseconds, Environment.ProcessId, null);
         }
         catch (Exception e)
         {
-            return Failure(opName, $"0.0.0.0:{port}", sw, e);
+            return Failure(opName, $"{bindIp}:{port}", sw, e);
         }
         finally
         {
